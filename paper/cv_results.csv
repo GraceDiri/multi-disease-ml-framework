@@ -1,0 +1,10 @@
+Disease,Model,Accuracy mean,Accuracy SD,Precision mean,Precision SD,Recall mean,Recall SD,F1 mean,F1 SD,ROC-AUC mean,ROC-AUC SD
+Chronic Kidney Disease,Random Forest,0.992,0.009,0.991,0.013,0.996,0.008,0.993,0.007,1.0,0.0
+Chronic Kidney Disease,XGBoost,0.988,0.012,0.991,0.014,0.99,0.013,0.99,0.01,0.999,0.001
+Chronic Kidney Disease,Stacked Ensemble,0.989,0.011,0.99,0.014,0.994,0.01,0.992,0.009,1.0,0.0
+Heart Disease,Random Forest,0.835,0.042,0.859,0.063,0.77,0.069,0.81,0.051,0.91,0.035
+Heart Disease,XGBoost,0.822,0.041,0.829,0.053,0.774,0.078,0.798,0.051,0.894,0.04
+Heart Disease,Stacked Ensemble,0.82,0.052,0.831,0.071,0.771,0.097,0.796,0.064,0.898,0.038
+Diabetes,Random Forest,0.756,0.032,0.623,0.044,0.773,0.048,0.689,0.036,0.837,0.03
+Diabetes,XGBoost,0.757,0.034,0.627,0.049,0.769,0.048,0.689,0.037,0.835,0.03
+Diabetes,Stacked Ensemble,0.768,0.026,0.686,0.054,0.625,0.054,0.652,0.038,0.835,0.032

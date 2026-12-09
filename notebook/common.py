@@ -14,6 +14,8 @@ import shap
 import shap.explainers._tree as _shap_tree
 from sklearn.ensemble import RandomForestClassifier, StackingClassifier
 from sklearn.linear_model import LogisticRegression
+from sklearn.model_selection import RandomizedSearchCV, RepeatedStratifiedKFold, StratifiedKFold
+from sklearn.pipeline import Pipeline
 from sklearn.metrics import (
     ConfusionMatrixDisplay,
     RocCurveDisplay,
@@ -25,6 +27,8 @@ from sklearn.metrics import (
 )
 from xgboost import XGBClassifier
 
+from pipeline_parts import MedianModeImputer
+
 sns.set_theme(style="whitegrid")
 # A bright, saturated palette used consistently across every chart in this
 # project, matching the deployed app's own branding, instead of seaborn's
@@ -35,7 +39,8 @@ BRIGHT_GREEN = "#16A34A"
 BRIGHT_PALETTE = ["#2563EB", "#DC2626", "#16A34A", "#D97706", "#7C3AED", "#0891B2"]
 sns.set_palette(BRIGHT_PALETTE)
 
-RESULTS = []  # one row per (disease, model); feeds the cross-disease comparison
+RESULTS = []  # held-out test set: one row per (disease, model)
+CV_RESULTS = []  # repeated cross-validation: one row per (disease, model), mean and SD
 
 # --- compatibility fix -----------------------------------------------------
 # XGBoost 3.x stores "base_score" in its raw model dump as a bracketed
@@ -89,80 +94,164 @@ def correlation_heatmap(df, disease_name, figures_dir):
     print("saved", out)
 
 
-def train_models(X_train, y_train, random_state=42):
-    rf = RandomForestClassifier(n_estimators=300, random_state=random_state)
-    rf.fit(X_train, y_train)
+MODEL_ORDER = ["Random Forest", "XGBoost", "Stacked Ensemble"]
+METRICS = ["Accuracy", "Precision", "Recall", "F1", "ROC-AUC"]
 
-    xgb = XGBClassifier(
-        n_estimators=300,
-        max_depth=4,
-        learning_rate=0.05,
-        eval_metric="logloss",
-        random_state=random_state,
+RF_GRID = {
+    "model__max_depth": [None, 4, 8],
+    "model__min_samples_leaf": [1, 3, 5],
+    "model__max_features": ["sqrt", 0.5],
+    "model__class_weight": [None, "balanced"],
+}
+
+
+def _pos_weight(y_train):
+    return round(float((y_train == 0).sum()) / float((y_train == 1).sum()), 3)
+
+
+def _xgb_grid(y_train):
+    return {
+        "model__max_depth": [2, 3, 4, 6],
+        "model__learning_rate": [0.03, 0.05, 0.1],
+        "model__n_estimators": [200, 400],
+        "model__subsample": [0.8, 1.0],
+        "model__scale_pos_weight": [1.0, _pos_weight(y_train)],
+    }
+
+
+def build_models(y_train, categorical, random_state=42, inner_folds=3, n_iter=12):
+    """The three models, each a pipeline that imputes then classifies. Random
+    Forest and XGBoost are tuned by a randomized search over the grids above,
+    scored by F1 on inner folds of the training data only. The stacked
+    ensemble keeps fixed base settings with class weighting."""
+    inner = StratifiedKFold(n_splits=inner_folds, shuffle=True, random_state=random_state)
+    rf = RandomizedSearchCV(
+        Pipeline([("impute", MedianModeImputer(categorical)),
+                  ("model", RandomForestClassifier(n_estimators=300, random_state=random_state, n_jobs=-1))]),
+        RF_GRID, n_iter=n_iter, scoring="f1", cv=inner, random_state=random_state, n_jobs=1,
     )
-    xgb.fit(X_train, y_train)
-
-    stack = StackingClassifier(
-        estimators=[("rf", RandomForestClassifier(n_estimators=200, random_state=random_state)),
-                    ("xgb", XGBClassifier(n_estimators=200, max_depth=4, learning_rate=0.05,
-                                           eval_metric="logloss", random_state=random_state))],
-        final_estimator=LogisticRegression(max_iter=1000),
-        cv=5,
+    xgb = RandomizedSearchCV(
+        Pipeline([("impute", MedianModeImputer(categorical)),
+                  ("model", XGBClassifier(n_estimators=300, eval_metric="logloss",
+                                          random_state=random_state, n_jobs=4))]),
+        _xgb_grid(y_train), n_iter=n_iter, scoring="f1", cv=inner, random_state=random_state, n_jobs=1,
     )
-    stack.fit(X_train, y_train)
-
+    stack = Pipeline([
+        ("impute", MedianModeImputer(categorical)),
+        ("model", StackingClassifier(
+            estimators=[
+                ("rf", RandomForestClassifier(n_estimators=200, class_weight="balanced",
+                                              random_state=random_state)),
+                ("xgb", XGBClassifier(n_estimators=200, max_depth=4, learning_rate=0.05,
+                                      scale_pos_weight=_pos_weight(y_train), eval_metric="logloss",
+                                      random_state=random_state, n_jobs=1)),
+            ],
+            final_estimator=LogisticRegression(max_iter=1000),
+            cv=5, n_jobs=1,
+        )),
+    ])
     return {"Random Forest": rf, "XGBoost": xgb, "Stacked Ensemble": stack}
 
 
-def evaluate_models(models, X_test, y_test, disease_name, figures_dir):
-    best_name, best_model, best_f1 = None, None, -1
-    for name, model in models.items():
-        pred = model.predict(X_test)
-        proba = model.predict_proba(X_test)[:, 1]
-        acc = accuracy_score(y_test, pred)
-        prec = precision_score(y_test, pred, zero_division=0)
-        rec = recall_score(y_test, pred, zero_division=0)
-        f1 = f1_score(y_test, pred, zero_division=0)
-        auc = roc_auc_score(y_test, proba)
-        RESULTS.append({
-            "Disease": disease_name, "Model": name, "Accuracy": round(acc, 3),
-            "Precision": round(prec, 3), "Recall": round(rec, 3),
-            "F1": round(f1, 3), "ROC-AUC": round(auc, 3),
-        })
-        print(f"{disease_name} / {name}: acc={acc:.3f} prec={prec:.3f} rec={rec:.3f} f1={f1:.3f} auc={auc:.3f}")
-        if f1 > best_f1:
-            best_name, best_model, best_f1 = name, model, f1
+def _scores(y_true, pred, proba):
+    return {
+        "Accuracy": accuracy_score(y_true, pred),
+        "Precision": precision_score(y_true, pred, zero_division=0),
+        "Recall": recall_score(y_true, pred, zero_division=0),
+        "F1": f1_score(y_true, pred, zero_division=0),
+        "ROC-AUC": roc_auc_score(y_true, proba),
+    }
 
-    # confusion matrix + ROC curve for the best model only (that's the one the paper discusses in depth)
+
+def nested_cv(X, y, categorical, disease_name, n_splits=5, n_repeats=5, random_state=42):
+    """Repeated stratified 5-fold cross-validation (5 x 5 = 25 folds). Imputation
+    and tuning are refit inside every training fold, so each score comes from
+    patients the whole pipeline never saw. Returns the per-fold scores."""
+    outer = RepeatedStratifiedKFold(n_splits=n_splits, n_repeats=n_repeats, random_state=random_state)
+    rows = []
+    for fold, (tr, te) in enumerate(outer.split(X, y)):
+        X_tr, X_te, y_tr, y_te = X.iloc[tr], X.iloc[te], y.iloc[tr], y.iloc[te]
+        for name, model in build_models(y_tr, categorical, random_state=random_state).items():
+            model.fit(X_tr, y_tr)
+            proba = model.predict_proba(X_te)[:, 1]
+            rows.append({"Disease": disease_name, "Model": name, "Fold": fold,
+                         **_scores(y_te, (proba >= 0.5).astype(int), proba)})
+    folds = pd.DataFrame(rows)
+    for name in MODEL_ORDER:
+        sub = folds[folds["Model"] == name]
+        row = {"Disease": disease_name, "Model": name}
+        for m in METRICS:
+            row[f"{m} mean"] = round(sub[m].mean(), 3)
+            row[f"{m} SD"] = round(sub[m].std(), 3)
+        CV_RESULTS.append(row)
+        print(f"{disease_name} / {name}: " + "  ".join(
+            f"{m}={row[m + ' mean']:.3f}+/-{row[m + ' SD']:.3f}" for m in METRICS))
+    return folds
+
+
+def pick_best(folds):
+    """Best model = highest mean cross-validated F1. Ties (to 3 decimals) go to
+    the higher mean ROC-AUC, then to the simpler model in MODEL_ORDER."""
+    summary = folds.groupby("Model")[["F1", "ROC-AUC"]].mean().round(3)
+    summary["order"] = [MODEL_ORDER.index(m) for m in summary.index]
+    summary = summary.sort_values(["F1", "ROC-AUC", "order"], ascending=[False, False, True])
+    return summary.index[0]
+
+
+def train_models(X_train, y_train, categorical, random_state=42):
+    models = build_models(y_train, categorical, random_state=random_state, inner_folds=5)
+    fitted = {}
+    for name, model in models.items():
+        model.fit(X_train, y_train)
+        if hasattr(model, "best_estimator_"):
+            print(f"{name} chosen settings:", model.best_params_)
+            fitted[name] = model.best_estimator_
+        else:
+            fitted[name] = model
+    return fitted
+
+
+def evaluate_models(models, X_test, y_test, disease_name, figures_dir, best_name):
+    for name, model in models.items():
+        proba = model.predict_proba(X_test)[:, 1]
+        s = _scores(y_test, (proba >= 0.5).astype(int), proba)
+        RESULTS.append({"Disease": disease_name, "Model": name, **{k: round(v, 3) for k, v in s.items()}})
+        print(f"{disease_name} / {name} (held-out test): " + "  ".join(f"{k}={v:.3f}" for k, v in s.items()))
+
+    best_model = models[best_name]
     fig, axes = plt.subplots(1, 2, figsize=(11, 4.5))
     ConfusionMatrixDisplay.from_estimator(best_model, X_test, y_test, ax=axes[0], cmap="Blues")
     axes[0].set_title(f"{disease_name}: Confusion Matrix ({best_name})")
-    RocCurveDisplay.from_estimator(best_model, X_test, y_test, ax=axes[1])
+    RocCurveDisplay.from_estimator(best_model, X_test, y_test, ax=axes[1], name=best_name)
     axes[1].set_title(f"{disease_name}: ROC Curve ({best_name})")
     fig.tight_layout()
     out = os.path.join(figures_dir, f"{disease_name.lower().replace(' ', '_')}_confusion_roc.png")
     fig.savefig(out, dpi=150)
     plt.close(fig)
     print("saved", out)
+    return best_model
 
-    return best_name, best_model
 
-
-def run_shap(model, X_train, X_test, disease_name, figures_dir, model_kind="tree"):
-    if model_kind == "tree":
-        explainer = shap.TreeExplainer(model)
-        shap_values = explainer.shap_values(X_test)
-        if isinstance(shap_values, list):
-            # older SHAP API: one array per class
-            shap_values = shap_values[1]
-        elif isinstance(shap_values, np.ndarray) and shap_values.ndim == 3:
-            # newer SHAP API: single array shaped (n_samples, n_features, n_classes)
-            shap_values = shap_values[:, :, 1]
+def _shap_values(pipe, X_train, X_test):
+    """SHAP values for the classifier step, computed on imputed values (the
+    imputer was fitted on training rows only)."""
+    imputer, model = pipe.named_steps["impute"], pipe.named_steps["model"]
+    Xt = imputer.transform(X_test)
+    if isinstance(model, (RandomForestClassifier, XGBClassifier)):
+        sv = shap.TreeExplainer(model).shap_values(Xt)
+        if isinstance(sv, list):
+            sv = sv[1]
+        elif isinstance(sv, np.ndarray) and sv.ndim == 3:
+            sv = sv[:, :, 1]
     else:
-        explainer = shap.Explainer(model.predict_proba, X_train, algorithm="permutation")
-        shap_values = explainer(X_test).values[:, :, 1]
+        explainer = shap.Explainer(model.predict_proba, imputer.transform(X_train), algorithm="permutation")
+        sv = explainer(Xt).values[:, :, 1]
+    return sv, Xt
 
-    shap.summary_plot(shap_values, X_test, show=False, max_display=12, plot_size=(11, 5))
+
+def run_shap(model, X_train, X_test, disease_name, figures_dir):
+    shap_values, Xt = _shap_values(model, X_train, X_test)
+    shap.summary_plot(shap_values, Xt, show=False, max_display=12, plot_size=(11, 5))
     fig = plt.gcf()
     plt.title(f"{disease_name}: SHAP Feature Importance")
     plt.tight_layout()
@@ -172,8 +261,7 @@ def run_shap(model, X_train, X_test, disease_name, figures_dir, model_kind="tree
     print("saved", out)
 
     mean_abs = np.abs(shap_values).mean(axis=0)
-    ranking = pd.Series(mean_abs, index=X_test.columns).sort_values(ascending=False)
-    return ranking
+    return pd.Series(mean_abs, index=Xt.columns).sort_values(ascending=False)
 
 
 def _slug(disease_name):
@@ -266,7 +354,7 @@ def boxplots_by_class(df, target_col, disease_name, figures_dir, top_features, p
     if n == 1:
         axes = [axes]
     for ax, col in zip(axes, top_features):
-        data = [df.loc[df[target_col] == 0, col], df.loc[df[target_col] == 1, col]]
+        data = [df.loc[df[target_col] == 0, col].dropna(), df.loc[df[target_col] == 1, col].dropna()]
         bp = ax.boxplot(data, tick_labels=["Negative", positive_label], patch_artist=True,
                          medianprops=dict(color="white", linewidth=2))
         for patch, color in zip(bp["boxes"], [BRIGHT_BLUE, BRIGHT_RED]):
@@ -298,6 +386,8 @@ def all_metrics_bar_chart(disease_name, figures_dir):
 
 
 def builtin_feature_importance_plot(model, feature_names, disease_name, figures_dir, model_name):
+    if isinstance(model, Pipeline):
+        model = model.named_steps["model"]
     if not hasattr(model, "feature_importances_"):
         print(f"skipped built-in importance plot for {disease_name} ({model_name} has no feature_importances_)")
         return
@@ -313,20 +403,10 @@ def builtin_feature_importance_plot(model, feature_names, disease_name, figures_
     print("saved", out)
 
 
-def shap_dependence_plot(model, X_train, X_test, top_feature, disease_name, figures_dir, model_kind="tree"):
-    if model_kind == "tree":
-        explainer = shap.TreeExplainer(model)
-        shap_values = explainer.shap_values(X_test)
-        if isinstance(shap_values, list):
-            shap_values = shap_values[1]
-        elif isinstance(shap_values, np.ndarray) and shap_values.ndim == 3:
-            shap_values = shap_values[:, :, 1]
-    else:
-        explainer = shap.Explainer(model.predict_proba, X_train, algorithm="permutation")
-        shap_values = explainer(X_test).values[:, :, 1]
-
+def shap_dependence_plot(model, X_train, X_test, top_feature, disease_name, figures_dir):
+    shap_values, Xt = _shap_values(model, X_train, X_test)
     fig = plt.figure(figsize=(7, 5))
-    shap.dependence_plot(top_feature, shap_values, X_test, show=False, ax=plt.gca())
+    shap.dependence_plot(top_feature, shap_values, Xt, show=False, ax=plt.gca())
     plt.title(f"{disease_name}: SHAP Dependence on {top_feature}")
     plt.tight_layout()
     out = os.path.join(figures_dir, f"{_slug(disease_name)}_shap_dependence_{top_feature}.png")
@@ -338,9 +418,9 @@ def shap_dependence_plot(model, X_train, X_test, top_feature, disease_name, figu
 def workflow_diagram(figures_dir):
     steps = [
         "1. Three Public\nClinical Datasets",
-        "2. Cleaning and\nImputation",
-        "3. Train / Test\nSplit (80 / 20)",
-        "4. Train Three\nModels",
+        "2. Encoding and\nMissing-Value Flags",
+        "3. Repeated 5-Fold CV\n+ 80/20 Test Split",
+        "4. Impute, Tune, Train\n(training data only)",
         "5. Evaluate on\nFive Metrics",
         "6. SHAP\nExplainability",
         "7. Interactive\nStreamlit Tool",

@@ -29,12 +29,11 @@ warnings.filterwarnings("ignore")
 import pandas as pd
 import numpy as np
 from sklearn.model_selection import train_test_split
-from sklearn.preprocessing import LabelEncoder
 
 sys.path.append(os.getcwd())
 from common import (
-    class_balance_plot, correlation_heatmap, train_models,
-    evaluate_models, run_shap, save_model, RESULTS,
+    class_balance_plot, correlation_heatmap, train_models, nested_cv, pick_best,
+    evaluate_models, run_shap, save_model, RESULTS, CV_RESULTS,
     dataset_preview_image, summary_statistics_image, missing_values_plot,
     feature_distributions_plot, boxplots_by_class, all_metrics_bar_chart,
     builtin_feature_importance_plot, shap_dependence_plot, workflow_diagram,
@@ -72,15 +71,16 @@ for c in categorical_cols:
     ckd_pre[c] = ckd_pre[c].astype(str).str.strip().replace({"nan": np.nan})
 missing_values_plot(ckd_pre, "Chronic Kidney Disease", FIGURES_DIR)""",
         "clean": """ckd = ckd_pre.copy()
-for c in numeric_cols:
-    ckd[c] = ckd[c].fillna(ckd[c].median())
+# Each category gets a fixed code (alphabetical order, e.g. no=0, yes=1). Missing
+# values stay missing here; they are filled inside each training fold (Section 3.3).
 for c in categorical_cols:
-    ckd[c] = ckd[c].fillna(ckd[c].mode()[0])
-    ckd[c] = LabelEncoder().fit_transform(ckd[c])
+    codes = {v: i for i, v in enumerate(sorted(ckd[c].dropna().unique()))}
+    ckd[c] = ckd[c].map(codes)
 
 ckd["target"] = (ckd["class"] == "ckd").astype(int)
 ckd = ckd.drop(columns=["class"])
-print(ckd.isnull().sum().sum(), "missing values remaining")
+CKD_CATEGORICAL = categorical_cols
+print(ckd.isnull().sum().sum(), "missing values left for the in-fold imputer")
 dataset_preview_image(ckd, "Chronic Kidney Disease", FIGURES_DIR, stage="cleaned")
 summary_statistics_image(ckd, "Chronic Kidney Disease", FIGURES_DIR)
 ckd.head()""",
@@ -108,8 +108,8 @@ for c in heart_pre.columns:
 missing_values_plot(heart_pre, "Heart Disease", FIGURES_DIR)""",
         "clean": """heart = heart_pre.copy()
 heart["target"] = (heart["target"] > 0).astype(int)
-for c in heart.columns:
-    heart[c] = heart[c].fillna(heart[c].median())
+HEART_CATEGORICAL = ["sex", "cp", "fbs", "restecg", "exang", "slope", "ca", "thal"]
+print(heart.isnull().sum().sum(), "missing values left for the in-fold imputer")
 dataset_preview_image(heart, "Heart Disease", FIGURES_DIR, stage="cleaned")
 summary_statistics_image(heart, "Heart Disease", FIGURES_DIR)
 heart.head()""",
@@ -127,7 +127,7 @@ print("Top correlated features:", heart_top_corr)""",
         "name": "Diabetes",
         "intro": "## 3. Diabetes\n\n768 patients, 8 clinical features. Source: Pima Indians Diabetes Database. "
                  "Five columns use 0 as a missing-value placeholder in the raw data (a well-documented quirk of this "
-                 "dataset); those zeros are treated as missing and imputed with the median before training.",
+                 "dataset); those zeros are treated as missing and filled inside each training fold.",
         "load": """diabetes_raw = pd.read_csv(os.path.join(DATA_DIR, "diabetes.csv"))
 print(diabetes_raw.shape)
 dataset_preview_image(diabetes_raw, "Diabetes", FIGURES_DIR, stage="raw")
@@ -138,9 +138,9 @@ for c in zero_as_missing:
     diabetes_pre[c] = diabetes_pre[c].replace(0, np.nan)
 missing_values_plot(diabetes_pre, "Diabetes", FIGURES_DIR)""",
         "clean": """diabetes = diabetes_pre.copy()
-for c in zero_as_missing:
-    diabetes[c] = diabetes[c].fillna(diabetes[c].median())
 diabetes = diabetes.rename(columns={"Outcome": "target"})
+DIABETES_CATEGORICAL = []
+print(diabetes.isnull().sum().sum(), "missing values left for the in-fold imputer")
 dataset_preview_image(diabetes, "Diabetes", FIGURES_DIR, stage="cleaned")
 summary_statistics_image(diabetes, "Diabetes", FIGURES_DIR)
 diabetes.head()""",
@@ -167,22 +167,27 @@ for d in DISEASES:
 
     code(f"""X = {v}.drop(columns=["target"])
 y = {v}["target"]
+
+# Main result: repeated stratified 5-fold cross-validation (25 folds), with
+# imputation and tuning refit inside every training fold.
+{v}_folds = nested_cv(X, y, {v.upper()}_CATEGORICAL, "{name}")
+{v}_best_name = pick_best({v}_folds)
+print("Best model (mean cross-validated F1):", {v}_best_name)""")
+
+    code(f"""# One stratified 80/20 split for the confusion matrix, ROC curve, SHAP and the app.
 X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, stratify=y, random_state=42)
 
-{v}_models = train_models(X_train, y_train)
-{v}_best_name, {v}_best_model = evaluate_models({v}_models, X_test, y_test, "{name}", FIGURES_DIR)
-all_metrics_bar_chart("{name}", FIGURES_DIR)
-print("Best model:", {v}_best_name)""")
+{v}_models = train_models(X_train, y_train, {v.upper()}_CATEGORICAL)
+{v}_best_model = evaluate_models({v}_models, X_test, y_test, "{name}", FIGURES_DIR, {v}_best_name)
+all_metrics_bar_chart("{name}", FIGURES_DIR)""")
 
     code(f"""builtin_feature_importance_plot({v}_best_model, list(X.columns), "{name}", FIGURES_DIR, {v}_best_name)""")
 
-    code(f"""{v}_ranking = run_shap({v}_best_model, X_train, X_test, "{name}", FIGURES_DIR,
-                        model_kind="tree" if {v}_best_name != "Stacked Ensemble" else "other")
+    code(f"""{v}_ranking = run_shap({v}_best_model, X_train, X_test, "{name}", FIGURES_DIR)
 {v}_ranking.head(10)""")
 
     code(f"""{v}_top_feature = {v}_ranking.index[0]
-shap_dependence_plot({v}_best_model, X_train, X_test, {v}_top_feature, "{name}", FIGURES_DIR,
-                      model_kind="tree" if {v}_best_name != "Stacked Ensemble" else "other")""")
+shap_dependence_plot({v}_best_model, X_train, X_test, {v}_top_feature, "{name}", FIGURES_DIR)""")
 
     code(f"""save_model({v}_best_model, "{name}", MODELS_DIR)
 {v}_feature_order = list(X.columns)  # needed later by the Streamlit app""")
@@ -194,17 +199,21 @@ md("## 4. Cross-Disease Comparison\n\nThis is the section that turns three separ
    "study: a single results table across all nine model runs, and a look at which top SHAP features "
    "recur across diseases versus which are disease-specific.")
 
-code("""results_df = pd.DataFrame(RESULTS)
+code("""cv_df = pd.DataFrame(CV_RESULTS)
+cv_df.to_csv(os.path.join(FIGURES_DIR, "..", "paper", "cv_results.csv"), index=False)
+results_df = pd.DataFrame(RESULTS)
 results_df.to_csv(os.path.join(FIGURES_DIR, "..", "paper", "all_results.csv"), index=False)
-results_df""")
+cv_df""")
 
 code("""import matplotlib.pyplot as plt
 
 fig, ax = plt.subplots(figsize=(9, 5))
-pivot = results_df.pivot(index="Model", columns="Disease", values="F1")
-pivot.plot(kind="bar", ax=ax)
-ax.set_ylabel("F1 score")
-ax.set_title("F1 Score by Model and Disease")
+pivot = cv_df.pivot(index="Model", columns="Disease", values="F1 mean")
+errors = cv_df.pivot(index="Model", columns="Disease", values="F1 SD")
+pivot.plot(kind="bar", ax=ax, yerr=errors, capsize=3)
+ax.set_ylim(0, 1.05)
+ax.set_ylabel("F1 score (mean of 25 folds, bars = SD)")
+ax.set_title("Cross-Validated F1 Score by Model and Disease")
 ax.legend(title="Disease", bbox_to_anchor=(1.02, 1), loc="upper left")
 fig.tight_layout()
 out = os.path.join(FIGURES_DIR, "cross_disease_f1_comparison.png")
@@ -227,7 +236,8 @@ md("""### Notes for the paper
   a full metrics comparison, built-in model feature importance, SHAP summary, and a SHAP dependence
   plot for the single most important feature, plus one methodology diagram and the cross-disease F1
   comparison.
-- `paper/all_results.csv` holds every metric for all nine model runs (3 diseases x 3 models).
+- `paper/cv_results.csv` holds the mean and SD of every metric over 25 cross-validation folds for all nine model runs (3 diseases x 3 models); these are the main results.
+- `paper/all_results.csv` holds the same metrics on the single stratified 80/20 held-out test split.
 - `paper/top5_features_per_disease.csv` holds the top 5 SHAP-ranked features per disease.
 - The three best-performing models are saved in `notebook/` as `.joblib` files for the Streamlit app.""")
 

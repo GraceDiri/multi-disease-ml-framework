@@ -8,6 +8,7 @@ import json
 import os
 
 import joblib
+import pipeline_parts  # noqa: F401  (needed to load the saved model pipelines)
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
@@ -353,6 +354,10 @@ def build_input_form(disease, schema):
 
 
 def explain_prediction(model, X_row, feature_names):
+    # Saved models are pipelines: an imputer step, then the classifier.
+    if hasattr(model, "named_steps"):
+        X_row = model.named_steps["impute"].transform(X_row)
+        model = model.named_steps["model"]
     is_tree_model = hasattr(model, "get_booster") or model.__class__.__name__ == "RandomForestClassifier"
     if not is_tree_model:
         return None

@@ -1,6 +1,6 @@
 Chronic Kidney Disease,Heart Disease,Diabetes
 hemo,thal,Glucose
-sg,ca,BMI
-pcv,cp,DiabetesPedigreeFunction
-sc,oldpeak,Age
+sc,ca,BMI
+pcv,cp,Age
+sg,oldpeak,DiabetesPedigreeFunction
 rbcc,thalach,Insulin
