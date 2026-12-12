@@ -1,8 +1,4 @@
-"""Shared training, evaluation and explainability pipeline used for all three
-diseases in this study. Keeping this logic in one place is what makes the
-notebook a genuine unified framework rather than three separate scripts that
-happen to sit next to each other.
-"""
+"""Training, evaluation and SHAP code shared by the three diseases."""
 import os
 
 import joblib
@@ -30,9 +26,7 @@ from xgboost import XGBClassifier
 from pipeline_parts import MedianModeImputer
 
 sns.set_theme(style="whitegrid")
-# A bright, saturated palette used consistently across every chart in this
-# project, matching the deployed app's own branding, instead of seaborn's
-# default muted/pastel colors.
+# same bright colours in every chart and in the app
 BRIGHT_BLUE = "#2563EB"
 BRIGHT_RED = "#DC2626"
 BRIGHT_GREEN = "#16A34A"
@@ -42,12 +36,7 @@ sns.set_palette(BRIGHT_PALETTE)
 RESULTS = []  # held-out test set: one row per (disease, model)
 CV_RESULTS = []  # repeated cross-validation: one row per (disease, model), mean and SD
 
-# --- compatibility fix -----------------------------------------------------
-# XGBoost 3.x stores "base_score" in its raw model dump as a bracketed
-# single-element array string (e.g. "[5E-1]") instead of a plain number.
-# shap 0.49.1's model loader calls float() on it directly and crashes. This
-# patch normalizes that one field right after shap decodes the raw model,
-# before its own parsing code touches it. Nothing else is changed.
+# shap 0.49.1 crashes on xgboost 3 models because base_score is stored as a string like "[5E-1]"
 _original_decode_ubjson = _shap_tree.decode_ubjson_buffer
 
 
@@ -120,10 +109,7 @@ def _xgb_grid(y_train):
 
 
 def build_models(y_train, categorical, random_state=42, inner_folds=3, n_iter=12):
-    """The three models, each a pipeline that imputes then classifies. Random
-    Forest and XGBoost are tuned by a randomized search over the grids above,
-    scored by F1 on inner folds of the training data only. The stacked
-    ensemble keeps fixed base settings with class weighting."""
+    """Imputer plus classifier for each model. RF and XGBoost are tuned by random search, scored on F1 in inner folds of the training data."""
     inner = StratifiedKFold(n_splits=inner_folds, shuffle=True, random_state=random_state)
     rf = RandomizedSearchCV(
         Pipeline([("impute", MedianModeImputer(categorical)),
@@ -164,9 +150,7 @@ def _scores(y_true, pred, proba):
 
 
 def nested_cv(X, y, categorical, disease_name, n_splits=5, n_repeats=5, random_state=42):
-    """Repeated stratified 5-fold cross-validation (5 x 5 = 25 folds). Imputation
-    and tuning are refit inside every training fold, so each score comes from
-    patients the whole pipeline never saw. Returns the per-fold scores."""
+    """Repeated stratified 5-fold CV (5 x 5 = 25 folds). Imputation and tuning are refit inside each training fold."""
     outer = RepeatedStratifiedKFold(n_splits=n_splits, n_repeats=n_repeats, random_state=random_state)
     rows = []
     for fold, (tr, te) in enumerate(outer.split(X, y)):
@@ -190,8 +174,7 @@ def nested_cv(X, y, categorical, disease_name, n_splits=5, n_repeats=5, random_s
 
 
 def pick_best(folds):
-    """Best model = highest mean cross-validated F1. Ties (to 3 decimals) go to
-    the higher mean ROC-AUC, then to the simpler model in MODEL_ORDER."""
+    """Highest mean F1. Ties go to the higher ROC-AUC, then to the simpler model."""
     summary = folds.groupby("Model")[["F1", "ROC-AUC"]].mean().round(3)
     summary["order"] = [MODEL_ORDER.index(m) for m in summary.index]
     summary = summary.sort_values(["F1", "ROC-AUC", "order"], ascending=[False, False, True])
@@ -233,8 +216,7 @@ def evaluate_models(models, X_test, y_test, disease_name, figures_dir, best_name
 
 
 def _shap_values(pipe, X_train, X_test):
-    """SHAP values for the classifier step, computed on imputed values (the
-    imputer was fitted on training rows only)."""
+    """SHAP values for the classifier step, on the imputed test rows."""
     imputer, model = pipe.named_steps["impute"], pipe.named_steps["model"]
     Xt = imputer.transform(X_test)
     if isinstance(model, (RandomForestClassifier, XGBClassifier)):
@@ -429,8 +411,7 @@ def workflow_diagram(figures_dir):
     import matplotlib.patches as mpatches
     from matplotlib.patches import FancyBboxPatch
 
-    # A single consistent accent color throughout, in the plain bordered-box
-    # style used in published methodology figures, not a rainbow gradient.
+    # one blue for every box
     fill_color = "#1D4ED8"
     edge_color = "#1E3A8A"
     line_color = "#1E293B"
@@ -445,7 +426,7 @@ def workflow_diagram(figures_dir):
         row = i // n_cols
         col = i % n_cols
         x = col * (box_w + hgap)
-        y = (n_rows - 1 - row) * (box_h + vgap)  # row 0 (steps 1-3) at the top
+        y = (n_rows - 1 - row) * (box_h + vgap)  # first row on top
         return x, y
 
     fig, ax = plt.subplots(figsize=(9.0, 2.3 * n_rows))
@@ -466,7 +447,7 @@ def workflow_diagram(figures_dir):
 
         is_last_in_row = (i % n_cols == n_cols - 1) or (i == n - 1)
         if not is_last_in_row and i < n - 1:
-            # plain straight arrow to the next box in the same row
+            # arrow to the next box in the row
             nx, ny = pos(i + 1)
             arrow = mpatches.FancyArrowPatch(
                 (x + box_w + 0.06, y + box_h / 2), (nx - 0.06, ny + box_h / 2),
@@ -474,8 +455,7 @@ def workflow_diagram(figures_dir):
             )
             ax.add_patch(arrow)
         elif i < n - 1:
-            # orthogonal elbow connector from the end of this row down to the
-            # start of the next row: straight segments only, one arrowhead.
+            # elbow down to the next row
             nx, ny = pos(i + 1)
             start = (x + box_w / 2, y)
             end = (nx + box_w / 2, ny + box_h + 0.06)

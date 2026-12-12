@@ -1,8 +1,4 @@
-"""Executes Multi_Disease_ML_Framework.ipynb cell by cell in a plain Python
-process (no Jupyter kernel / zmq involved) and writes the real stdout and
-trailing-expression outputs back into the notebook file, so it opens already
-showing genuine results.
-"""
+"""Runs the notebook cell by cell in plain Python and saves the outputs back into the file."""
 import ast
 import contextlib
 import io

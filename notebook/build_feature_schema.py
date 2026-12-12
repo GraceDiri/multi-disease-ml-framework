@@ -1,9 +1,4 @@
-"""Re-derives the exact cleaned feature set used to train each disease's
-model (same cleaning logic as in the notebook) and writes a schema JSON per
-disease: feature name, min, max, median, and whether it's an integer-valued
-field. The Streamlit app uses this to build sensible input widgets without
-guessing ranges.
-"""
+"""Writes app/feature_schema.json (min, max, median, integer or not for every feature) so the app can build its inputs."""
 import json
 import os
 

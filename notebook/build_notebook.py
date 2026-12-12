@@ -1,6 +1,4 @@
-"""Builds Multi_Disease_ML_Framework.ipynb from scratch using nbformat.
-Run this once to (re)generate the notebook, then execute it with execute_notebook.py.
-"""
+"""Builds Multi_Disease_ML_Framework.ipynb. Run it, then run execute_notebook.py."""
 import nbformat as nbf
 
 nb = nbf.v4.new_notebook()
@@ -12,7 +10,6 @@ def md(text):
 def code(text):
     cells.append(nbf.v4.new_code_cell(text))
 
-# ---------------------------------------------------------------- title ----
 md("""# A Unified Explainable Ensemble Machine Learning Framework for Early Prediction of Multiple Chronic Diseases Using Routine Clinical Biomarkers
 
 This notebook trains and explains the same ensemble learning pipeline (Random Forest, XGBoost, and a
@@ -20,7 +17,6 @@ stacked ensemble of both) separately on three public clinical datasets (Chronic 
 Disease, and Diabetes), then compares results and feature importance across all three. Every chart,
 table and dataset preview is saved to the project's `figures/` folder for use in the research paper.""")
 
-# -------------------------------------------------------------- imports ----
 code("""import os
 import sys
 import warnings
@@ -71,8 +67,7 @@ for c in categorical_cols:
     ckd_pre[c] = ckd_pre[c].astype(str).str.strip().replace({"nan": np.nan})
 missing_values_plot(ckd_pre, "Chronic Kidney Disease", FIGURES_DIR)""",
         "clean": """ckd = ckd_pre.copy()
-# Each category gets a fixed code (alphabetical order, e.g. no=0, yes=1). Missing
-# values stay missing here; they are filled inside each training fold (Section 3.3).
+# alphabetical integer codes (no=0, yes=1); missing values are filled later, inside each fold
 for c in categorical_cols:
     codes = {v: i for i, v in enumerate(sorted(ckd[c].dropna().unique()))}
     ckd[c] = ckd[c].map(codes)
@@ -168,13 +163,12 @@ for d in DISEASES:
     code(f"""X = {v}.drop(columns=["target"])
 y = {v}["target"]
 
-# Main result: repeated stratified 5-fold cross-validation (25 folds), with
-# imputation and tuning refit inside every training fold.
+# 5 x 5 repeated cv, imputation and tuning inside each training fold
 {v}_folds = nested_cv(X, y, {v.upper()}_CATEGORICAL, "{name}")
 {v}_best_name = pick_best({v}_folds)
 print("Best model (mean cross-validated F1):", {v}_best_name)""")
 
-    code(f"""# One stratified 80/20 split for the confusion matrix, ROC curve, SHAP and the app.
+    code(f"""# 80/20 split for the confusion matrix, ROC curve, SHAP and the app
 X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, stratify=y, random_state=42)
 
 {v}_models = train_models(X_train, y_train, {v.upper()}_CATEGORICAL)
@@ -192,12 +186,7 @@ shap_dependence_plot({v}_best_model, X_train, X_test, {v}_top_feature, "{name}",
     code(f"""save_model({v}_best_model, "{name}", MODELS_DIR)
 {v}_feature_order = list(X.columns)  # needed later by the Streamlit app""")
 
-# =====================================================================
-# CROSS-DISEASE COMPARISON
-# =====================================================================
-md("## 4. Cross-Disease Comparison\n\nThis is the section that turns three separate results into one "
-   "study: a single results table across all nine model runs, and a look at which top SHAP features "
-   "recur across diseases versus which are disease-specific.")
+md("## 4. Cross-Disease Comparison\n\nResults of all nine model runs in one table, and which top SHAP features recur across diseases.")
 
 code("""cv_df = pd.DataFrame(CV_RESULTS)
 cv_df.to_csv(os.path.join(FIGURES_DIR, "..", "paper", "cv_results.csv"), index=False)

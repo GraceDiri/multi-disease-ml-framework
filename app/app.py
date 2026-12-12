@@ -1,9 +1,4 @@
-"""Multi-Disease Risk Predictor. A small demonstration of the research
-notebook's three trained models (Chronic Kidney Disease, Heart Disease,
-Diabetes), each with a per-prediction SHAP explanation.
-
-Run with: streamlit run app.py
-"""
+"""Streamlit demo of the three trained models with a SHAP explanation for each prediction. Run: streamlit run app.py"""
 import json
 import os
 
@@ -15,7 +10,7 @@ import pandas as pd
 import shap
 import streamlit as st
 
-# --- compatibility fix: same xgboost/shap base_score issue as the notebook ---
+# same base_score patch as in the notebook
 import shap.explainers._tree as _shap_tree
 
 _original_decode_ubjson = _shap_tree.decode_ubjson_buffer
@@ -34,7 +29,6 @@ def _patched_decode_ubjson_buffer(fd):
 
 
 _shap_tree.decode_ubjson_buffer = _patched_decode_ubjson_buffer
-# -------------------------------------------------------------------------
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -46,10 +40,7 @@ MODEL_FILES = {
     "Diabetes": "diabetes_model.joblib",
 }
 
-# Full, spelled-out labels for every field. The raw dataset columns use lab
-# shorthand (sg, bu, sod, rbcc...) that means nothing without a medical
-# background, so the form shows the real name and the model keeps the
-# original column name underneath.
+# the raw columns are lab shorthand (sg, bu, sod...), so the form shows full names
 FEATURE_LABELS = {
     # Chronic Kidney Disease
     "age": "Age (years)",
@@ -100,9 +91,7 @@ FEATURE_LABELS = {
     "Age": "Age (years)",
 }
 
-# Heart Disease stores several fields as numeric codes rather than text
-# (the UCI dataset's own convention). Mapped to real options here so nobody
-# has to type a bare code they'd have to look up.
+# the heart data stores these fields as numeric codes; map them to readable options
 HEART_CATEGORY_MAPS = {
     "sex": {0: "Female", 1: "Male"},
     "cp": {1: "Typical Angina", 2: "Atypical Angina", 3: "Non-Anginal Pain", 4: "Asymptomatic"},
@@ -113,10 +102,7 @@ HEART_CATEGORY_MAPS = {
     "thal": {3: "Normal", 6: "Fixed Defect", 7: "Reversible Defect"},
 }
 
-# Groups the raw fields into labelled sections so a 24-field form like CKD
-# reads as a short, organised clinical chart instead of one flat wall of
-# inputs. A field missing from every group (schema drift) still renders,
-# just folded into a catch-all section at the end.
+# sections for the form; a field not listed here goes into a last section
 FIELD_GROUPS = {
     "Chronic Kidney Disease": [
         ("Vitals", "heart-pulse", ["age", "bp"]),
@@ -217,8 +203,7 @@ div[data-testid="stForm"] {
     box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.04);
     margin-top: 1.5rem;
 }
-/* Force readable label/text color inside the light card, regardless of
-   whether the viewer's Streamlit theme defaults to light or dark text. */
+/* dark label text on the light card in both themes */
 div[data-testid="stForm"] label,
 div[data-testid="stForm"] label p,
 div[data-testid="stForm"] div[data-testid="stWidgetLabel"] p,
@@ -354,7 +339,7 @@ def build_input_form(disease, schema):
 
 
 def explain_prediction(model, X_row, feature_names):
-    # Saved models are pipelines: an imputer step, then the classifier.
+    # saved models are pipelines: imputer, then classifier
     if hasattr(model, "named_steps"):
         X_row = model.named_steps["impute"].transform(X_row)
         model = model.named_steps["model"]

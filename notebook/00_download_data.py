@@ -1,10 +1,4 @@
-"""Download the three public clinical datasets used in this research project.
-
-Run once. Saves clean CSVs into the project's data/ folder:
-  - ckd.csv        Chronic Kidney Disease (UCI id=336)
-  - heart.csv      Heart Disease / Cleveland (UCI id=45)
-  - diabetes.csv   Pima Indians Diabetes (public GitHub mirror of the UCI/Kaggle data)
-"""
+"""Downloads the three datasets into data/: ckd (UCI 336), heart (UCI 45), diabetes (Pima, GitHub mirror)."""
 import os
 import urllib.request
 
