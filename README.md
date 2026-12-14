@@ -1,4 +1,4 @@
-# A Unified Explainable Ensemble Machine Learning Framework for Early Prediction of Multiple Chronic Diseases Using Routine Clinical Biomarkers
+# Multi-Disease ML Framework
 
 The same ensemble pipeline, Random Forest, XGBoost, and a stacked ensemble of both, each explained
 with SHAP, is trained separately on three public clinical datasets (Chronic Kidney Disease, Heart
